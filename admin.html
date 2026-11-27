@@ -445,12 +445,12 @@ function abUpdate(){
 }
 function abUpload(ev){
   const f=ev.target.files&&ev.target.files[0]; if(!f) return;
-  resizeImg(f, 1400, (dataUrl)=>{ document.getElementById('abImg').value=dataUrl; abUpdate(); showToast('Photo added ✓'); });
+  resizeImg(f, 1400, (url)=>{ if(!url) return; document.getElementById('abImg').value=url; abUpdate(); showToast('Photo added ✓'); });
   ev.target.value='';
 }
 function hpAgeUpload(ev){
   const f=ev.target.files&&ev.target.files[0]; if(!f) return;
-  resizeImg(f, 1200, (dataUrl)=>{ document.getElementById('hpAge').value=dataUrl; hpUpdate(); showToast('Graphic added ✓'); });
+  resizeImg(f, 1200, (url)=>{ if(!url) return; document.getElementById('hpAge').value=url; hpUpdate(); showToast('Graphic added ✓'); });
   ev.target.value='';
 }
 
@@ -594,25 +594,52 @@ async function saveAlbum(){
   }catch(e){ showToast('Saved ✓ — couldn’t reach the photo service, try again'); }
 }
 
-/* resize an uploaded image to a small JPEG data URL so it fits in storage */
+/* Resize an uploaded image, upload it as its own file, and hand back its URL.
+
+   It used to hand back the image itself, as a data: URL, which was then saved
+   INSIDE the site content. Thirty photos made that content 4.4 MB, every page
+   view downloaded all of it, and in November that used up the whole Supabase
+   allowance and took the site (and the Cellar app) offline. Now each image is
+   stored once, served from /api/img/<id> and cached by Cloudflare, and the
+   content only holds the short URL.
+
+   cb gets the URL, or null if the upload failed (the reason is already on
+   screen). Callers skip a null. */
 function resizeImg(file, max, cb){
   const fr=new FileReader();
-  fr.onload=e=>{ const img=new Image(); img.onload=()=>{
+  fr.onload=e=>{ const img=new Image(); img.onload=async()=>{
     let w=img.width, h=img.height; const sc=Math.min(1, max/Math.max(w,h));
     const cw=Math.round(w*sc), ch=Math.round(h*sc);
     const c=document.createElement('canvas'); c.width=cw; c.height=ch;
     c.getContext('2d').drawImage(img,0,0,cw,ch);
-    cb(c.toDataURL('image/jpeg',0.82));
-  }; img.src=e.target.result; };
+    cb(await uploadImg(c.toDataURL('image/jpeg',0.82)));
+  }; img.onerror=()=>{ showToast('That file isn’t an image we can read'); cb(null); };
+  img.src=e.target.result; };
   fr.readAsDataURL(file);
+}
+async function uploadImg(dataUrl){
+  const m=/^data:(image\/(?:jpeg|png|webp|gif));base64,(.*)$/s.exec(dataUrl||'');
+  if(!m){ showToast('That image couldn’t be read'); return null; }
+  if(!ADMIN_PW){ showToast('Enter your passcode before adding images'); return null; }
+  showToast('Uploading image…');
+  try{
+    const r=await fetch(SB_URL+'/rest/v1/rpc/publish_image',{method:'POST',headers:SB_H,
+      body:JSON.stringify({p_password:ADMIN_PW,p_mime:m[1],p_b64:m[2]})});
+    if(r.ok) return await r.json();                    // "/api/img/<id>"
+    const t=await r.text();
+    showToast(/passcode/i.test(t) ? 'Wrong passcode — image not uploaded' : 'Couldn’t upload the image ('+r.status+') — try again');
+  }catch(e){ showToast('Couldn’t reach the database — image not uploaded'); }
+  return null;
 }
 /* upload an image into a single field (beer logo, pizza image, etc.) */
 let fieldTarget=null;
 function pickField(i,k){ fieldTarget={i,k}; document.getElementById('fieldUp').click(); }
 function fieldUpload(ev){
   const f=ev.target.files[0]; if(!f||!fieldTarget){ev.target.value='';return;}
-  resizeImg(f, 900, (dataUrl)=>{
-    data[current][fieldTarget.i][fieldTarget.k]=dataUrl;
+  const tgt=fieldTarget, tab=current;        // the upload takes a moment; don't let a tab switch redirect it
+  resizeImg(f, 900, (url)=>{
+    if(!url) return;
+    data[tab][tgt.i][tgt.k]=url;
     try{ persist(); }catch(e){ showToast('Storage full — image too large'); }
     renderList(); showToast('Image set ✓');
   });
@@ -626,22 +653,23 @@ function mImgUploaded(ev){
   if(i==null||!files.length){ ev.target.value=''; return; }
   const arr=data.merch[i].images || (data.merch[i].images=[]);
   let done=0;
-  files.forEach(f=>resizeImg(f,1100,(d)=>{ arr.push(d); done++; if(done===files.length){ try{persist();}catch(e){showToast('Storage full');} renderList(); showToast(done+' photo'+(done>1?'s':'')+' added ✓'); } }));
+  let ok=0;
+  files.forEach(f=>resizeImg(f,1100,(d)=>{ if(d){ arr.push(d); ok++; } done++; if(done===files.length){ try{persist();}catch(e){showToast('Storage full');} renderList(); if(ok) showToast(ok+' photo'+(ok>1?'s':'')+' added ✓'+(ok<done?' — '+(done-ok)+' failed':'')); } }));
   ev.target.value='';
 }
 function mImgAddUrl(i){ const el=document.getElementById('mimgurl-'+i); const u=(el&&el.value||'').trim(); if(!u) return; (data.merch[i].images||(data.merch[i].images=[])).push(u); persist(); renderList(); showToast('Image added ✓'); }
 function mImgRemove(i,j){ const arr=data.merch[i].images||[]; arr.splice(j,1); persist(); renderList(); showToast('Removed ✓'); }
 function uploadPhotos(ev){
   const files=[...ev.target.files]; if(!files.length)return;
-  let done=0;
+  let done=0, ok=0;
   const arr=curArr();
   files.forEach(f=>{
-    resizeImg(f, 1100, (dataUrl)=>{
-      arr.unshift({img:dataUrl, cap:f.name.replace(/\.[^.]+$/,'')});
+    resizeImg(f, 1100, (url)=>{
+      if(url){ arr.unshift({img:url, cap:f.name.replace(/\.[^.]+$/,'')}); ok++; }
       done++;
       if(done===files.length){
         try{ persist(); }catch(e){ showToast('Storage full — remove a few photos'); }
-        renderList(); showToast(done+' photo'+(done>1?'s':'')+' added ✓');
+        renderList(); if(ok) showToast(ok+' photo'+(ok>1?'s':'')+' added ✓'+(ok<done?' — '+(done-ok)+' failed':''));
       }
     });
   });
@@ -779,10 +807,21 @@ function exportJSON(){
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='content.json'; a.click();
 }
 
-function tryPass(){
-  const v=document.getElementById('pass').value.trim().toLowerCase();
-  if(v!=='bungalow'){ showToast('Wrong passcode'); return; }
-  ADMIN_PW='bungalow';                           // also validated by the database on Publish
+/* The passcode is checked by the database, never written into this page.
+   It used to be compared against a literal here — in a file anyone can read
+   with View Source, from a public repository — so the gate kept nobody out.
+   site_stats() answers {error:'unauthorized'} to a wrong passcode, which makes
+   it a check that costs one tiny request. */
+async function tryPass(){
+  const v=document.getElementById('pass').value.trim();
+  if(!v){ showToast('Enter the passcode'); return; }
+  try{
+    const r=await fetch(SB_URL+'/rest/v1/rpc/site_stats',{method:'POST',headers:SB_H,body:JSON.stringify({p_password:v,p_days:1})});
+    if(!r.ok){ showToast('Couldn’t check the passcode ('+r.status+') — try again'); return; }
+    const j=await r.json();
+    if(j && j.error){ showToast('Wrong passcode'); return; }
+  }catch(e){ showToast('Couldn’t reach the database — try again'); return; }
+  ADMIN_PW=v;                                    // the database checks it again on every publish and upload
   document.getElementById('gate').style.display='none';
   if(!liveLoaded) loadLive();                    // load the latest live content before editing
 }

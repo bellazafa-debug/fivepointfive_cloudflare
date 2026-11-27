@@ -597,11 +597,21 @@ function getData(){
   return DEFAULT_DATA;
 }
 // Load live, shared content from the database (falls back to local/defaults offline).
+/* Through /api/content first: Cloudflare keeps a copy there, so a visit costs
+   Supabase nothing. This page used to go straight to Supabase with caching
+   turned off, so every visit downloaded the whole content — the one page that
+   bypassed the cache was the home page, which is most of the traffic. Straight
+   to Supabase only if the cached address fails. */
 async function boot(){
-  try{
-    const r=await fetch(SB_URL+'/rest/v1/site_content?id=eq.1&select=data',{headers:SB_H,cache:'no-store'});
-    if(r.ok){ const rows=await r.json(); const d=rows&&rows[0]&&rows[0].data; if(d&&Object.keys(d).length){ SITE=mergeDefaults(d); } }
-  }catch(e){}
+  let d=null;
+  try{ const r=await fetch('/api/content'); if(r.ok){ const j=await r.json(); d=j&&j.data; } }catch(e){}
+  if(!(d&&Object.keys(d).length)){
+    try{
+      const r=await fetch(SB_URL+'/rest/v1/site_content?id=eq.1&select=data',{headers:SB_H,cache:'no-store'});
+      if(r.ok){ const rows=await r.json(); d=rows&&rows[0]&&rows[0].data; }
+    }catch(e){}
+  }
+  if(d&&Object.keys(d).length){ SITE=mergeDefaults(d); }
   render();
   // Content + section order are applied in render(); if we arrived with a #hash
   // (e.g. a nav link from another page), jump to the right spot now that the
