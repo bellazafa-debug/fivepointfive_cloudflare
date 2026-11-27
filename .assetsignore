@@ -1,0 +1,10 @@
+.git
+.assetsignore
+wrangler.jsonc
+worker
+functions
+node_modules
+.wrangler
+*.sql
+Claude outputs
+README.md
