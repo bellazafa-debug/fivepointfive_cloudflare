@@ -1,0 +1,20 @@
+// How Cloudflare builds and runs the website (27 Nov 2026).
+//
+// Before this file existed, Cloudflare guessed: it published the folder as
+// plain static files and ignored functions/, so /api/* never worked. Spelling
+// it out also stops the build from depending on what that guess does this
+// month.
+{
+  // Must match the Worker's name in the dashboard, or the build refuses.
+  "name": "fivepointfive-cloudflare-25",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    // Only /api/* runs the script. Pages, images and the video are served
+    // straight from the files, which Cloudflare does at no charge.
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true }
+}
