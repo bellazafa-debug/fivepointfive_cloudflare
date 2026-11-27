@@ -38,21 +38,36 @@ const sb = (env) => {
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", ...extra } });
 
-export async function onRequestGet({ env }) {
+// The key every cached copy is stored under, whatever query string a visitor added.
+const cacheKey = (request) => new Request(new URL(request.url).origin + "/api/content");
+
+export async function onRequestGet({ request, env, waitUntil }) {
   const { url, headers } = sb(env);
   const cacheSeconds = Number(env.CONTENT_CACHE_SECONDS) || CACHE_SECONDS_DEFAULT;
+  /* Cloudflare does not cache what a Pages Function returns on its own, header
+     or no header — so the s-maxage below was never being used, and every visit
+     still went to Supabase. The Cache API is what actually keeps the copy. */
+  const cache = caches.default;
+  const hit = await cache.match(cacheKey(request));
+  if (hit) return hit;
   try {
     const r = await fetch(`${url}/rest/v1/site_content?id=eq.1&select=data`, { headers });
-    const rows = await r.json();
-    const data = (Array.isArray(rows) && rows[0] && rows[0].data) || {};
-    return json({ data }, 200, {
+    const rows = r.ok ? await r.json() : null;
+    const data = Array.isArray(rows) && rows[0] && rows[0].data;
+    /* A failure is never cached. This used to turn any error from Supabase —
+       including the quota restriction — into {data:{}} with an hour-long cache
+       header, which would have served an empty site after Supabase recovered. */
+    if (!data || !Object.keys(data).length)
+      return json({ error: "Content unavailable", status: r.status }, 502, { "Cache-Control": "no-store" });
+    const res = json({ data }, 200, {
       // max-age=0     → the browser always revalidates, so edits are never stuck in a visitor's browser
       // s-maxage=N    → Cloudflare's edge serves this copy for N seconds (this is the big saving)
-      // stale-while-revalidate → keep serving instantly while refreshing in the background
       "Cache-Control": `public, max-age=0, s-maxage=${cacheSeconds}, stale-while-revalidate=${STALE_SECONDS}`,
     });
+    waitUntil(cache.put(cacheKey(request), res.clone()));
+    return res;
   } catch (e) {
-    return json({ error: String(e) }, 500);
+    return json({ error: String(e) }, 500, { "Cache-Control": "no-store" });
   }
 }
 
@@ -71,6 +86,9 @@ export async function onRequestPost({ request, env }) {
     if (!r.ok) return json({ error: "Publish failed", detail: await r.text() }, 502);
     const ok = await r.json();
     if (ok !== true) return json({ error: "Wrong passcode" }, 401);
+
+    // This data centre's copy, which is the one the person publishing will see.
+    try { await caches.default.delete(cacheKey(request)); } catch { /* best-effort */ }
 
     // Best-effort: purge the cached copy so a publish shows up immediately.
     // Requires CF_ZONE_ID + CF_API_TOKEN (token needs "Cache Purge" permission).
