@@ -23,6 +23,8 @@ import * as reserve from "../functions/api/reserve.js";
 // Exact paths, then the one with a parameter.
 const ROUTES = {
   "/api/content": content,
+  "/api/live-content": content,
+  "/api/admin/content": content,
   "/api/track": track,
   "/api/stats": stats,
   "/api/photos": photos,
