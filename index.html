@@ -604,7 +604,7 @@ function getData(){
    to Supabase only if the cached address fails. */
 async function boot(){
   let d=null;
-  try{ const r=await fetch('/api/content'); if(r.ok){ const j=await r.json(); d=j&&j.data; } }catch(e){}
+  try{ const r=await fetch('/api/live-content',{cache:'no-store'}); if(r.ok){ const j=await r.json(); d=j&&j.data; } }catch(e){}
   if(!(d&&Object.keys(d).length)){
     try{
       const r=await fetch(SB_URL+'/rest/v1/site_content?id=eq.1&select=data',{headers:SB_H,cache:'no-store'});
